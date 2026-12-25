@@ -46,5 +46,16 @@ jobs:
           printf '%s\n' "$KEY" > ~/.ssh/hosh && chmod 600 ~/.ssh/hosh
           # the box's host key (pinned: a different key = not our box → refuse)
           echo "54.37.70.57 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOjrBFwjPmbkcjJNWK5JvQPEGWWOewzM8oYYCCfU9igb" > ~/.ssh/known_hosts
-          ssh -i ~/.ssh/hosh -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes \
-              -o ConnectTimeout=20 deployer@54.37.70.57 "$cmd"
+          # A tag pushed seconds ago can still be missing from the registry the box reads
+          # (hosh-management#80): the box then stops at "pull", before changing anything.
+          # Only that answer is retried, only for a deploy: 5 tries, 30 s apart (2 minutes).
+          for try in 1 2 3 4 5; do
+            out="$(mktemp)"
+            rc=0
+            ssh -i ~/.ssh/hosh -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes \
+                -o ConnectTimeout=20 deployer@54.37.70.57 "$cmd" 2>&1 | tee "$out" || rc=${PIPESTATUS[0]}
+            if [ "$rc" = 0 ]; then exit 0; fi
+            if [ "${cmd%% *}" != deploy ] || ! grep -q 'not found on the registry' "$out" || [ "$try" = 5 ]; then exit "$rc"; fi
+            echo "::warning::try $try: $VERSION not on the registry yet as the box sees it; again in 30 s"
+            sleep 30
+          done
